@@ -8,8 +8,6 @@ const FACT_INDEX_MAX: usize = 15;
 const SESSION_BODY_CAP: usize = 1500;
 pub const OLDER_INDEX_MAX: usize = 10;
 
-const SHARED_BRANCHES: [&str; 4] = ["main", "master", "develop", "trunk"];
-
 /// An assembled recall block plus what went into it, so callers can report
 /// "loaded N facts + M sessions" without re-deriving the dedup.
 pub struct Recall {
@@ -23,12 +21,24 @@ pub struct Recall {
     pub sessions: usize,
 }
 
+/// The opening lines of every injected block.
+pub fn header(project_name: &str) -> String {
+    format!(
+        "# tinymemory — long-term memory (project: {project_name})\n\
+         Notes saved by previous agent sessions. Details may be stale — verify against the current code.\n\
+         More: `tinymemory search <query>` · `tinymemory show <id>`\n"
+    )
+}
+
 /// Assemble the budget-limited recall context block.
 ///
 /// Layout: header → facts (newest first, ≤40% of budget, overflow as titles) →
 /// recent session bodies (≤ `max_sessions`, paragraph-boundary truncation) →
 /// one-line index of the next `OLDER_INDEX_MAX` sessions (progressive
 /// disclosure: the agent can `tinymemory show <id>` for more).
+///
+/// `branch` is the topic branch being worked on (`project::topic_branch`); its
+/// newest session leads.
 ///
 /// Returns None for an empty store so the SessionStart hook prints nothing.
 pub fn assemble(
@@ -60,15 +70,14 @@ pub fn assemble(
     facts.sort_by(newest_first);
 
     // Same-title entries: keep only the newest. For sessions this collapses
-    // re-saved evolving work; for facts it makes "re-save with the same title"
+    // re-saved evolving work on one branch; for facts it makes "re-save with the same title"
     // the update mechanism — a new decision supersedes the old one in recall
     // (the older file stays on disk, still visible to search/list/show).
     let mut seen = std::collections::HashSet::new();
-    sessions.retain(|s| seen.insert(s.title.clone()));
+    sessions.retain(|s| seen.insert(s.slot()));
     // Parallel worktrees share one store: lead with the newest summary from the
-    // branch being worked on, whatever the others saved since. Shared branches
-    // are excluded — there the newest summary of any branch matters more.
-    if let Some(b) = branch.filter(|b| !SHARED_BRANCHES.contains(b)) {
+    // branch being worked on, whatever the others saved since.
+    if let Some(b) = branch {
         if let Some(i) = sessions.iter().position(|s| s.branch.as_deref() == Some(b)) {
             sessions[..=i].rotate_right(1);
         }
@@ -77,11 +86,7 @@ pub fn assemble(
     facts.retain(|f| seen_facts.insert(f.title.clone()));
 
     let mut out = String::with_capacity(budget.min(16_384));
-    out.push_str(&format!(
-        "# tinymemory — long-term memory (project: {project_name})\n\
-         Notes saved by previous agent sessions. Details may be stale — verify against the current code.\n\
-         More: `tinymemory search <query>` · `tinymemory show <id>`\n"
-    ));
+    out.push_str(&header(project_name));
 
     // --- Facts ---
     let mut hidden_facts = 0usize;

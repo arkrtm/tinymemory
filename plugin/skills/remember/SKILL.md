@@ -46,7 +46,9 @@ Keeping facts current — when a fact UPDATES or REVERSES an earlier decision:
 Step 4 — If the work goes on and the next action is clear, leave it for the session after /clear (one self-contained sentence or two; skip this step if the command is unknown):
 
 ```
-tinymemory next "<what to do next>"
+tinymemory next <<'TINYMEM_EOF'
+<what to do next>
+TINYMEM_EOF
 ```
 
 Step 5 — Confirm to the user, ending with exactly this line:

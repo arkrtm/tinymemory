@@ -55,6 +55,17 @@ pub struct Memory {
 }
 
 impl Memory {
+    /// What makes a later entry a new version of this one: type and title, and
+    /// for a session also its branch — parallel worktrees may well use the same
+    /// title for different work.
+    pub fn slot(&self) -> (MemoryType, &str, Option<&str>) {
+        let branch = match self.mtype {
+            MemoryType::Session => self.branch.as_deref(),
+            _ => None,
+        };
+        (self.mtype, &self.title, branch)
+    }
+
     /// Local date (YYYY-MM-DD) for display.
     pub fn date(&self) -> String {
         self.created

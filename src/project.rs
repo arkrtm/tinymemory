@@ -166,9 +166,23 @@ pub fn path_hash(path: &Path) -> String {
     fnv8(&path.to_string_lossy())
 }
 
-/// The checked-out branch. None outside git and on a detached HEAD.
+/// The checked-out branch, of the superproject inside a submodule (like the
+/// project identity). None outside git and on a detached HEAD.
 pub fn branch(cwd: &Path) -> Option<String> {
-    git(cwd, &["symbolic-ref", "--short", "-q", "HEAD"])
+    git(&git_toplevel(cwd)?, &["branch", "--show-current"])
+}
+
+/// The branch, unless it is one everybody's work lands on: there the newest
+/// summary of any branch matters more than the newest one saved on it.
+pub fn topic_branch(cwd: &Path) -> Option<String> {
+    let branch = branch(cwd)?;
+    let shared = ["main", "master", "develop", "dev", "trunk"].contains(&branch.as_str())
+        || git(
+            &git_toplevel(cwd)?,
+            &["rev-parse", "--abbrev-ref", "origin/HEAD"],
+        )
+        .is_some_and(|d| d.strip_prefix("origin/") == Some(branch.as_str()));
+    (!shared).then_some(branch)
 }
 
 /// FNV-1a 64-bit, folded to 8 hex chars. Deterministic across runs (unlike

@@ -77,7 +77,7 @@ remember → clear → recall のループは実質2操作(`/remember` と `/cle
 
 ```
 tinymemory save     [--title T] [--type session|fact|card] [--tags a,b] [--global] [--project P]   # 本文はstdin
-tinymemory next     <text>             # /clear の後のセッションに渡す次の一手(worktreeごと)
+tinymemory next     [<text>]           # /clear の後のセッションに渡す次の一手(worktreeごと。文が無ければstdin)
 tinymemory cards    [pass|fail <id>]   # 今日の復習カード / 答えを記録
 tinymemory recall   [--budget 6000] [--sessions 3]
 tinymemory search   <query> [--limit 10] [--json]     # 部分一致、日本語OK
@@ -96,7 +96,7 @@ tinymemory init [claude|codex|all] / doctor
 └── _global/                          # ユーザー全体のfactと好み
 ```
 
-各記憶はfrontmatter付きMarkdown(`id`, `type: session|fact`, `title`, `tags`, `created`, `source`、加えてCLIが開示した場合のみ来歴ポインタ `session` / `transcript`)。種類は3つ:
+各記憶はfrontmatter付きMarkdown(`id`, `type: session|fact|card`, `title`, `tags`, `created`, `source`、加えてCLIが開示した場合のみ来歴ポインタ `session` / `transcript`、sessionには `branch`、cardには `due` / `step`)。種類は3つ:
 
 - **session** — 何をしたか、決定事項、現在の状態、次のステップ(`/remember` 時にエージェントが記述)
 - **fact** — 永続的な知識: ビルドコマンド、不変条件、好み(ユーザー全体なら `--global`)

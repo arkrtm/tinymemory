@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use jiff::Timestamp;
 
-use crate::memory::Memory;
+use crate::memory::{Memory, MemoryType};
 
 pub const GLOBAL_SLUG: &str = "_global";
 
@@ -67,7 +67,7 @@ pub enum SaveOutcome {
     Saved {
         id: String,
         path: PathBuf,
-        /// Older same-type entries with the same title. Recall shows only the
+        /// Older entries in the same slot (see `Memory::slot`). Recall shows only the
         /// newest entry per title, so these are now hidden from recall — the
         /// caller surfaces them so the agent can delete obsolete ones.
         superseded: Vec<String>,
@@ -107,10 +107,18 @@ pub fn save(mem: &mut Memory, slug: &str) -> Result<SaveOutcome> {
         if existing.mtype != mem.mtype {
             continue;
         }
-        if existing.body == mem.body {
+        let same_slot = existing.slot() == mem.slot();
+        // Facts repeat under a reworded title; two questions may share an
+        // answer, and two branches a summary.
+        let retry = match mem.mtype {
+            MemoryType::Fact => true,
+            MemoryType::Session => existing.branch == mem.branch,
+            MemoryType::Card => same_slot,
+        };
+        if retry && existing.body == mem.body {
             return Ok(SaveOutcome::Duplicate { id: existing.id });
         }
-        if existing.title == mem.title {
+        if same_slot {
             superseded.push(existing.id);
         }
     }
@@ -186,12 +194,32 @@ pub fn load_all() -> Result<Vec<Memory>> {
     Ok(out)
 }
 
-/// Replace a loaded memory's file with its current state (temp file + rename,
-/// so a reader never sees half a file).
-pub fn rewrite(mem: &Memory) -> Result<()> {
-    let path = mem.path.as_ref().context("memory was not loaded")?;
+/// Write a card's `due:`/`step:` back into its file. Every other line stays as
+/// it is (users edit these files). Temp file + rename, so a reader never sees
+/// half a file.
+pub fn write_schedule(card: &Memory) -> Result<()> {
+    let path = card.path.as_ref().context("memory was not loaded")?;
+    let due = card.due.context("card has no due date")?;
+    let text =
+        fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let mut out = String::with_capacity(text.len() + 32);
+    let mut in_frontmatter = true;
+    for (i, line) in text.split_inclusive('\n').enumerate() {
+        if in_frontmatter && i > 0 {
+            if line.trim_end() == "---" {
+                out.push_str(&format!("due: {due}\nstep: {}\n", card.step));
+                in_frontmatter = false;
+            } else if matches!(
+                line.split_once(':').map(|(k, _)| k.trim()),
+                Some("due" | "step")
+            ) {
+                continue;
+            }
+        }
+        out.push_str(line);
+    }
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    fs::write(&tmp, mem.serialize())
+    fs::write(&tmp, out)
         .and_then(|()| fs::rename(&tmp, path))
         .with_context(|| {
             let _ = fs::remove_file(&tmp);

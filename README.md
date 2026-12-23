@@ -77,7 +77,7 @@ The remember → clear → recall loop is two keystrokes: `/remember`, then `/cl
 
 ```
 tinymemory save     [--title T] [--type session|fact|card] [--tags a,b] [--global] [--project P]   # body via stdin
-tinymemory next     <text>             # next step for the session after /clear, per worktree
+tinymemory next     [<text>]           # next step for the session after /clear, per worktree (stdin without text)
 tinymemory cards    [pass|fail <id>]   # review cards due today / record an answer
 tinymemory recall   [--budget 6000] [--sessions 3]
 tinymemory search   <query> [--limit 10] [--json]     # substring match, Japanese OK
@@ -96,11 +96,10 @@ tinymemory init [claude|codex|all] / doctor
 └── _global/                          # user-wide facts & preferences
 ```
 
-Each memory is Markdown with frontmatter (`id`, `type: session|fact`, `title`, `tags`, `created`, `source`, plus opaque provenance pointers `session` / `transcript` when the CLI reveals them). Three kinds:
+Each memory is Markdown with frontmatter (`id`, `type: session|fact|card`, `title`, `tags`, `created`, `source`, plus opaque provenance pointers `session` / `transcript` when the CLI reveals them, `branch` on sessions, `due` / `step` on cards). Three kinds:
 
 - **session** — what happened, decisions, current state, next steps (written by the agent at `/remember`)
 - **fact** — durable knowledge: build commands, invariants, preferences (`--global` for user-wide)
-
 - **card** — a question you got wrong and its answer. `tinymemory cards` asks again after 1, 3, 7, 21 and 60 days, then archives it. Cards never enter the recall block; a session start only mentions how many are due.
 
 On a feature branch, recall leads with that branch's newest summary, so parallel worktrees don't bury each other.

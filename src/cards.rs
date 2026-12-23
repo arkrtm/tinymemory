@@ -44,6 +44,10 @@ pub fn answer(id: &str, passed: bool) -> Result<String> {
     if card.mtype != MemoryType::Card {
         bail!("'{id}' is a {}, not a card", card.mtype.as_str());
     }
+    // A repeated command must not skip a step.
+    if let Some(due) = card.due.filter(|d| passed && *d > today()) {
+        return Ok(format!("{id}: not due until {due} — unchanged"));
+    }
     if passed && card.step + 1 >= INTERVALS.len() {
         store::archive(id)?;
         return Ok(format!("{id}: learned — archived"));
@@ -51,6 +55,6 @@ pub fn answer(id: &str, passed: bool) -> Result<String> {
     card.step = if passed { card.step + 1 } else { 0 };
     let due = due_in(card.step);
     card.due = Some(due);
-    store::rewrite(&card)?;
+    store::write_schedule(&card)?;
     Ok(format!("{id}: next review {due}"))
 }

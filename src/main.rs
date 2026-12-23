@@ -25,14 +25,15 @@ USAGE:
 
 COMMANDS:
     save      Save a memory (body from stdin or --message)
-                --title <T>       one-line title (default: first line of body)
+                --title <T>       one-line title (default: first line of body);
+                                  the question for a card
                 --type <T>        session | fact | card   [default: session]
                 --tags <a,b>      comma-separated tags
                 --project <P>     override project identity
                 --global          save to the user-wide global store
                 --message <M>     body as an argument instead of stdin
     next      Leave the next step for the session after /clear (in this worktree)
-                <text...>
+                <text...>         or on stdin (quoted heredoc: the shell expands nothing)
     cards     Print the review cards due today, or record an answer
                 pass <id> | fail <id>
     recall    Print the memory context block for the current project
@@ -139,8 +140,25 @@ fn resolve_project(global: bool, project_opt: Option<&str>) -> Result<project::P
 }
 
 fn normalize_title(s: &str) -> String {
-    let collapsed: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    memory::truncate_chars(&collapsed, 120).to_string()
+    memory::truncate_chars(&one_line(s), 120).to_string()
+}
+
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Everything on stdin; an error on a terminal, where it would just hang.
+fn read_piped(hint: &str) -> Result<String> {
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        bail!("{hint}");
+    }
+    let mut buf = String::new();
+    stdin
+        .lock()
+        .read_to_string(&mut buf)
+        .context("reading stdin")?;
+    Ok(buf)
 }
 
 fn sniff_source() -> Option<String> {
@@ -191,21 +209,20 @@ fn cmd_save(mut parser: lexopt::Parser) -> Result<i32> {
 
     let body = match message {
         Some(m) => m,
-        None => {
-            let stdin = std::io::stdin();
-            if stdin.is_terminal() {
-                bail!("no input: pipe the body on stdin or pass --message");
-            }
-            let mut buf = String::new();
-            stdin
-                .lock()
-                .read_to_string(&mut buf)
-                .context("reading stdin")?;
-            buf
-        }
+        None => read_piped("no input: pipe the body on stdin or pass --message")?,
     };
     if body.trim().is_empty() {
         bail!("empty memory body — nothing saved");
+    }
+    // A question must survive whole, and the answer is no substitute for it.
+    let title = title
+        .map(|t| match mtype {
+            MemoryType::Card => one_line(&t),
+            _ => normalize_title(&t),
+        })
+        .filter(|t| !t.is_empty());
+    if mtype == MemoryType::Card && title.is_none() {
+        bail!("a card needs its question: --title \"<question>\"");
     }
 
     let proj = resolve_project(global, project_opt.as_deref())?;
@@ -224,15 +241,15 @@ fn cmd_save(mut parser: lexopt::Parser) -> Result<i32> {
         session::resolve(source.as_deref(), cwd_slug.as_deref())
     };
     let now = jiff::Zoned::now();
-    let cwd = std::env::current_dir().context("cannot determine current directory")?;
+    // The worktree this save belongs to: none for a save filed elsewhere, and
+    // none when the directory is gone (the body must still be saved).
+    let here = std::env::current_dir()
+        .ok()
+        .filter(|_| mtype == MemoryType::Session && !global && project_opt.is_none());
     let mut mem = Memory {
         id: String::new(),
         mtype,
-        title: title
-            .as_deref()
-            .map(normalize_title)
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| memory::derive_title(&body)),
+        title: title.unwrap_or_else(|| memory::derive_title(&body)),
         project: (proj.slug != store::GLOBAL_SLUG).then(|| proj.name.clone()),
         tags,
         created: now.timestamp(),
@@ -243,9 +260,7 @@ fn cmd_save(mut parser: lexopt::Parser) -> Result<i32> {
         source,
         session: link.session,
         transcript: link.transcript,
-        branch: (mtype == MemoryType::Session && !global && project_opt.is_none())
-            .then(|| project::branch(&cwd))
-            .flatten(),
+        branch: here.as_deref().and_then(project::branch),
         due: None,
         step: 0,
         body,
@@ -264,16 +279,23 @@ fn cmd_save(mut parser: lexopt::Parser) -> Result<i32> {
             debt,
         } => {
             // A newer summary makes an earlier next step obsolete.
-            if mtype == MemoryType::Session {
-                next::clear(&cwd);
-            }
+            let dropped_next = here.as_deref().is_some_and(next::clear);
             println!(
                 "Saved {id} ({}, project: {}) → {}",
                 mem.mtype.as_str(),
                 proj.name,
                 path.display()
             );
-            if !superseded.is_empty() {
+            if dropped_next {
+                println!("Dropped the earlier `tinymemory next` step — leave a new one if it still applies.");
+            }
+            if mtype == MemoryType::Card {
+                // One question, one card: the old answer must not be asked too.
+                for old in &superseded {
+                    store::archive(old)?;
+                    println!("Replaces {old} (same question — archived)");
+                }
+            } else if !superseded.is_empty() {
                 println!(
                     "Supersedes {} (same title — older entry hidden from recall; `tinymemory delete <id>` if obsolete)",
                     superseded.join(", ")
@@ -305,14 +327,18 @@ fn cmd_next(mut parser: lexopt::Parser) -> Result<i32> {
             arg => return Err(arg.unexpected().into()),
         }
     }
-    let text = words.join(" ");
+    let text = if words.is_empty() {
+        read_piped("next needs the instruction for the next session (as text or on stdin)")?
+    } else {
+        words.join(" ")
+    };
     if text.trim().is_empty() {
         bail!("next needs the instruction for the next session");
     }
     let cwd = std::env::current_dir().context("cannot determine current directory")?;
     next::set(&cwd, &text)?;
     println!(
-        "Next step saved — it opens the next session here. Run /clear, then say \"continue\"."
+        "Next step saved — it opens the next session here. Run /clear (Pi: /new), then say \"continue\"."
     );
     Ok(0)
 }
@@ -344,6 +370,12 @@ fn cmd_cards(mut parser: lexopt::Parser) -> Result<i32> {
                     c.body.trim_end()
                 );
             }
+            if !due.is_empty() {
+                println!(
+                    "Agent: ask one question at a time without showing the answer, then record it: \
+                     `tinymemory cards pass <id>` or `tinymemory cards fail <id>`."
+                );
+            }
         }
         ["pass", id] => println!("{}", cards::answer(id, true)?),
         ["fail", id] => println!("{}", cards::answer(id, false)?),
@@ -372,9 +404,11 @@ fn cmd_recall(mut parser: lexopt::Parser) -> Result<i32> {
 
     let proj = resolve_project(false, project_opt.as_deref())?;
     let mems = store::load_project_and_global(&proj.slug)?;
+    // Another project's sessions say nothing about the branch checked out here.
     let branch = std::env::current_dir()
         .ok()
-        .and_then(|d| project::branch(&d));
+        .filter(|_| project_opt.is_none())
+        .and_then(|d| project::topic_branch(&d));
     if let Some(recall) = recall::assemble(&proj.name, &mems, budget, sessions, branch.as_deref()) {
         print!("{}", recall.text);
     }

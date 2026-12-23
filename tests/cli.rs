@@ -7,6 +7,8 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 
+use jiff::ToSpan;
+
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_tinymemory")
 }
@@ -2018,6 +2020,8 @@ fn git_in(dir: &Path, args: &[&str]) {
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(["-c", "protocol.file.allow=always"])
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -2131,6 +2135,18 @@ fn cards_are_scheduled_asked_and_retired() {
             .collect();
         fs::write(&path, text).unwrap();
     };
+    // Saved today: first asked tomorrow.
+    let due_line = || {
+        let text = fs::read_to_string(&path).unwrap();
+        let line = text.lines().find(|l| l.starts_with("due:")).unwrap();
+        line.to_string()
+    };
+    let in_days = |n: i64| {
+        let day = jiff::Zoned::now().date().saturating_add(n.days());
+        format!("due: {day}")
+    };
+    assert_eq!(due_line(), in_days(1));
+
     make_due();
     // Asked from any project.
     let elsewhere = tmpdir("cards-other");
@@ -2138,19 +2154,191 @@ fn cards_are_scheduled_asked_and_retired() {
     assert!(due.contains("Why a lock?") && due.contains("Two writers."));
     let ctx = hook(&home, &cwd, "startup");
     assert!(ctx.contains("Review cards due: 1") && !ctx.contains("Why a lock?"));
+    // Mentioned even where there is no memory at all.
+    assert!(hook(&home, &elsewhere, "startup").contains("Review cards due: 1"));
 
-    assert_eq!(run_in(&home, &cwd, &["cards", "pass", &id], None).code, 0);
-    assert!(run_in(&home, &cwd, &["cards"], None)
-        .stdout
-        .contains("No cards due"));
-    assert!(fs::read_to_string(&path).unwrap().contains("step: 1"));
-    run_in(&home, &cwd, &["cards", "fail", &id], None);
-    assert!(fs::read_to_string(&path).unwrap().contains("step: 0"));
+    // What the user added to the file survives a review.
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, text.replacen("---\n", "---\nmine: keep\n", 1)).unwrap();
+    let answer = |verdict: &str| run_in(&home, &cwd, &["cards", verdict, &id], None);
+    for days in [3, 7, 21, 60] {
+        make_due();
+        assert_eq!(answer("pass").code, 0);
+        assert_eq!(due_line(), in_days(days));
+        // Repeating the command does not skip a step.
+        answer("pass");
+        assert_eq!(due_line(), in_days(days));
+    }
+    assert!(fs::read_to_string(&path).unwrap().contains("mine: keep"));
+    answer("fail");
+    assert_eq!(due_line(), in_days(1));
     for _ in 0..5 {
-        run_in(&home, &cwd, &["cards", "pass", &id], None);
+        make_due();
+        answer("pass");
     }
     assert!(!path.exists(), "a learned card is archived");
     assert_ne!(run_in(&home, &cwd, &["cards", "nope"], None).code, 0);
+}
+
+#[test]
+fn cards_are_told_apart_by_their_question() {
+    let home = tmpdir("cardq-home");
+    let cwd = tmpdir("cardq-cwd");
+    let long = format!("Why {}?", "x".repeat(150));
+    let card = |q: &str, a: &str| {
+        let args = ["save", "--type", "card", "--title", q, "-m", a];
+        run_in(&home, &cwd, &args, None)
+    };
+    card("Q1", "O(1)");
+    assert!(card("Q2", "O(1)").stdout.starts_with("Saved"));
+    assert!(card(&long, "a").stdout.starts_with("Saved"));
+    // A corrected answer replaces the card; it does not add up to a consolidation.
+    for a in ["two", "three", "four"] {
+        assert!(card("Q1", a).stdout.contains("same question"));
+    }
+    let list = run_in(&home, &cwd, &["list"], None).stdout;
+    assert_eq!(list.matches("Q1").count(), 1, "{list}");
+    assert!(list.contains("Q2") && list.contains(&long));
+    assert_ne!(
+        run_in(&home, &cwd, &["save", "--type", "card", "-m", "a"], None).code,
+        0
+    );
+}
+
+#[test]
+fn next_step_leads_the_block_and_needs_no_memories() {
+    let home = tmpdir("lead-home");
+    let cwd = tmpdir("lead-cwd");
+    // stdin, so that no shell expands it; a leading dash is not an option.
+    let step = "- run `cargo test` in $HOME";
+    let out = run_in(&home, &cwd, &["next"], Some(step));
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(hook(&home, &cwd, "startup").contains(step));
+    let input = serde_json::json!({ "cwd": &cwd, "source": "startup" }).to_string();
+    let claude = [("CLAUDECODE", "1")];
+    let args = ["hook", "session-start"];
+    let json = run_in_env(&home, &cwd, &args, Some(&input), &claude).stdout;
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let shown = json["systemMessage"].as_str().unwrap();
+    assert!(shown.contains("no memories") && shown.contains("next: - run"));
+
+    // Too long is refused, not cut.
+    assert_ne!(
+        run_in(&home, &cwd, &["next"], Some(&"x".repeat(2001))).code,
+        0
+    );
+    // A full store, the longest step and a consolidation notice together stay
+    // under the 10k characters Claude Code accepts.
+    for i in 0..25 {
+        let title = format!("{i} {}", "t".repeat(110));
+        let body = format!("{i} {}", "b".repeat(2000));
+        for t in ["fact", "session"] {
+            let args = ["save", "--type", t, "--title", &title, "-m", &body];
+            run_in(&home, &cwd, &args, None);
+        }
+    }
+    run_in(&home, &cwd, &["next"], Some(&"n".repeat(2000)));
+    let block = hook(&home, &cwd, "startup");
+    assert!(block.contains("consolidation due"));
+    assert!(block.find("## Next step").unwrap() < block.find("## Facts").unwrap());
+    assert!(block.chars().count() < 10_000, "{}", block.chars().count());
+}
+
+#[test]
+fn next_step_expires_and_only_yields_to_a_summary_of_this_worktree() {
+    let home = tmpdir("ttl-home");
+    let cwd = tmpdir("ttl-cwd");
+    run_in(&home, &cwd, &["next", "write B"], None);
+    for elsewhere in [&["--project", "other"][..], &["--global"], &["--type=fact"]] {
+        let args = [&["save", "-m", "a note"], elsewhere].concat();
+        assert_eq!(run_in(&home, &cwd, &args, None).code, 0);
+    }
+    assert!(hook(&home, &cwd, "startup").contains("write B"));
+    let file = fs::read_dir(home.join("state/next")).unwrap().next();
+    let file = fs::File::options()
+        .write(true)
+        .open(file.unwrap().unwrap().path())
+        .unwrap();
+    file.set_modified(SystemTime::now() - Duration::from_secs(25 * 3600))
+        .unwrap();
+    drop(file);
+    assert!(!hook(&home, &cwd, "startup").contains("write B"));
+}
+
+/// Which summary leads: the topic branch's own, and nothing but the newest on a
+/// branch everybody's work lands on.
+#[test]
+fn branches_keep_their_summaries_apart() {
+    let home = tmpdir("keep-home");
+    let origin = tmpdir("keep-origin");
+    git_in(&origin, &["init", "-q", "-b", "release"]);
+    git_in(&origin, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    let repo = tmpdir("keep-repo").join("r");
+    git_in(&origin, &["clone", "-q", ".", repo.to_str().unwrap()]);
+    let save = |title: &str, body: &str| {
+        run_in(&home, &repo, &["save", "--title", title, "-m", body], None).stdout
+    };
+    let first = |args: &[&str]| {
+        let out = run_in(&home, &repo, args, None).stdout;
+        let at = out.find("### [").unwrap_or_else(|| panic!("{out}"));
+        out[at..].lines().nth(1).unwrap().to_string()
+    };
+    save("on release", "old release");
+    git_in(&repo, &["switch", "-q", "-c", "feat-a"]);
+    save("review fixes", "state of A");
+    git_in(&repo, &["switch", "-q", "-c", "feat-b"]);
+    let out = save("review fixes", "state of B");
+    assert!(!out.contains("Supersedes"), "{out}");
+    git_in(&repo, &["switch", "-q", "feat-a"]);
+    assert_eq!(first(&["recall"]), "state of A");
+    // The remote's default branch is shared, whatever it is called.
+    git_in(&repo, &["switch", "-q", "release"]);
+    assert_eq!(first(&["recall"]), "state of B");
+    git_in(&repo, &["switch", "-q", "-c", "main"]);
+    save("on main", "old main");
+    git_in(&repo, &["switch", "-q", "feat-b"]);
+    save("later", "newest");
+    git_in(&repo, &["switch", "-q", "main"]);
+    assert_eq!(first(&["recall"]), "newest");
+
+    // Another project's order does not follow the branch checked out here.
+    let slug = fs::read_dir(home.join("memories")).unwrap().next();
+    let slug = slug.unwrap().unwrap().file_name().into_string().unwrap();
+    git_in(&repo, &["switch", "-q", "feat-a"]);
+    assert_eq!(first(&["recall", "--project", &slug]), "newest");
+}
+
+#[test]
+fn a_submodule_save_belongs_to_the_superproject_branch() {
+    let home = tmpdir("sub-home");
+    let lib = tmpdir("sub-lib");
+    git_in(&lib, &["init", "-q", "-b", "libmain"]);
+    git_in(&lib, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    let repo = tmpdir("sub-repo");
+    git_in(&repo, &["init", "-q", "-b", "feat-x"]);
+    let lib = lib.to_str().unwrap();
+    git_in(&repo, &["submodule", "add", "-q", lib, "vendor"]);
+    git_in(&repo, &["commit", "-q", "-m", "x"]);
+    run_in(&home, &repo.join("vendor"), &["save", "-m", "in sub"], None);
+    let out = run_in(&home, &repo, &["recall"], None).stdout;
+    assert!(out.contains("branch: feat-x"), "{out}");
+}
+
+/// The worktree may be gone by the time its session is summarized.
+#[cfg(unix)]
+#[test]
+fn a_global_save_works_in_a_deleted_directory() {
+    let home = tmpdir("gone-home");
+    let cwd = tmpdir("gone-cwd");
+    let out = Command::new("sh")
+        .args(["-c", "rmdir \"$PWD\" && exec \"$0\" save --global -m kept"])
+        .arg(bin())
+        .env("TINYMEMORY_HOME", &home)
+        .current_dir(&cwd)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
 }
 
 fn find_file(dir: &Path, name: &str) -> PathBuf {

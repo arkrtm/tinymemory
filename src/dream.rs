@@ -28,10 +28,10 @@ impl Debt {
 }
 
 pub fn debt(mems: &[Memory]) -> Debt {
-    let mut groups: HashMap<(MemoryType, &str), usize> = HashMap::new();
+    let mut groups: HashMap<(MemoryType, &str, Option<&str>), usize> = HashMap::new();
     let mut sessions = 0usize;
-    for m in mems {
-        *groups.entry((m.mtype, m.title.as_str())).or_insert(0) += 1;
+    for m in mems.iter().filter(|m| m.mtype != MemoryType::Card) {
+        *groups.entry(m.slot()).or_insert(0) += 1;
         if m.mtype == MemoryType::Session {
             sessions += 1;
         }
@@ -48,13 +48,10 @@ pub fn report(project_name: &str, mems: &[Memory], now: Timestamp) -> String {
     let newest_first =
         |a: &&Memory, b: &&Memory| b.created.cmp(&a.created).then_with(|| b.id.cmp(&a.id));
 
-    // Group by (type, title); newest entry per group survives recall.
-    let mut groups: HashMap<(MemoryType, &str), Vec<&Memory>> = HashMap::new();
-    for m in mems {
-        groups
-            .entry((m.mtype, m.title.as_str()))
-            .or_default()
-            .push(m);
+    // Group by slot; newest entry per group survives recall.
+    let mut groups: HashMap<(MemoryType, &str, Option<&str>), Vec<&Memory>> = HashMap::new();
+    for m in mems.iter().filter(|m| m.mtype != MemoryType::Card) {
+        groups.entry(m.slot()).or_default().push(m);
     }
     let mut superseded: Vec<(&Memory, &Memory)> = Vec::new(); // (old, newest)
     for group in groups.values_mut() {
@@ -71,7 +68,7 @@ pub fn report(project_name: &str, mems: &[Memory], now: Timestamp) -> String {
         .collect();
     sessions.sort_by(newest_first);
     let mut seen = std::collections::HashSet::new();
-    sessions.retain(|s| seen.insert(s.title.as_str()));
+    sessions.retain(|s| seen.insert(s.slot()));
     let beyond_index: Vec<&&Memory> = sessions
         .iter()
         .skip(recall::DEFAULT_SESSIONS + recall::OLDER_INDEX_MAX)

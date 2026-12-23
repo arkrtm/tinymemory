@@ -144,23 +144,35 @@ pub fn session_start() {
     let Ok(mems) = store::load_project_and_global(&proj.slug) else {
         return;
     };
-    if let Some(mut recall) = recall::assemble(
+    // `/clear` is the hand-over itself, so it uses the step up; another
+    // session starting in the same checkout only gets to see it.
+    let next = next::take(&cwd, cleared);
+    let step = next.as_ref().map_or(String::new(), |step| {
+        format!(
+            "\n## Next step (left by the previous session)\n{step}\n\n\
+             Agent: when the user says to continue, or gives no other task, start with this. Skip it if it is already done.\n"
+        )
+    });
+    let due_cards = cards::due().map_or(0, |c| c.len());
+    let header = recall::header(&proj.name);
+    // The step leads the block and is paid for out of the same budget: Claude
+    // drops an injection over 10k characters.
+    let recall = recall::assemble(
         &proj.name,
         &mems,
-        recall::DEFAULT_BUDGET,
+        recall::DEFAULT_BUDGET.saturating_sub(step.chars().count()),
         recall::DEFAULT_SESSIONS,
-        project::branch(&cwd).as_deref(),
-    ) {
-        // `/clear` is the hand-over itself, so it uses the step up; another
-        // session starting in the same checkout only gets to see it.
-        let next = next::take(&cwd, cleared);
-        if let Some(step) = &next {
-            recall.text.push_str(&format!(
-                "\n## Next step (left by the previous session)\n{step}\n\n\
-                 Agent: when the user says to continue, or gives no other task, start with this. Skip it if it is already done.\n"
-            ));
-        }
-        let due_cards = cards::due().map_or(0, |c| c.len());
+        project::topic_branch(&cwd).as_deref(),
+    )
+    .or_else(|| {
+        (next.is_some() || due_cards > 0).then(|| recall::Recall {
+            text: header.clone(),
+            facts: 0,
+            sessions: 0,
+        })
+    });
+    if let Some(mut recall) = recall {
+        recall.text.insert_str(header.len(), &step);
         if due_cards > 0 {
             recall.text.push_str(&format!(
                 "\nReview cards due: {due_cards} (`tinymemory cards`). Mention it at a natural break; do not start them unasked.\n"
@@ -213,6 +225,9 @@ fn load_message(
     }
     if recall.sessions > 0 {
         parts.push(plural(recall.sessions, "session"));
+    }
+    if parts.is_empty() {
+        parts.push("no memories".to_string());
     }
     let mut msg = format!(
         "tinymemory: loaded {} (project: {project_name})",
