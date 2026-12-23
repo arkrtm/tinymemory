@@ -1,4 +1,4 @@
-use crate::memory::{truncate_chars, Memory, MemoryType};
+use crate::memory::{split_superseded, truncate_chars, Memory, MemoryType};
 
 pub const DEFAULT_BUDGET: usize = 6000;
 pub const DEFAULT_SESSIONS: usize = 3;
@@ -53,28 +53,14 @@ pub fn assemble(
         return None;
     }
 
-    let mut sessions: Vec<&Memory> = mems
-        .iter()
-        .filter(|m| m.mtype == MemoryType::Session)
-        .collect();
-    let mut facts: Vec<&Memory> = mems
-        .iter()
-        .filter(|m| m.mtype == MemoryType::Fact)
-        .collect();
-    // Tiebreak equal timestamps by id (descending) so ordering — and therefore
-    // the newest-wins dedup — is deterministic even for legacy second-precision
-    // files saved within the same second.
-    let newest_first =
-        |a: &&Memory, b: &&Memory| b.created.cmp(&a.created).then_with(|| b.id.cmp(&a.id));
-    sessions.sort_by(newest_first);
-    facts.sort_by(newest_first);
-
-    // Same-title entries: keep only the newest. For sessions this collapses
-    // re-saved evolving work on one branch; for facts it makes "re-save with the same title"
-    // the update mechanism — a new decision supersedes the old one in recall
-    // (the older file stays on disk, still visible to search/list/show).
-    let mut seen = std::collections::HashSet::new();
-    sessions.retain(|s| seen.insert(s.slot()));
+    // Only the newest version of each entry, newest first. For sessions this
+    // collapses re-saved evolving work on one branch; for facts it makes
+    // "re-save with the same title" the update mechanism — a new decision
+    // supersedes the old one in recall (the older file stays on disk, still
+    // visible to search/list/show).
+    let of = |t: MemoryType| split_superseded(mems.iter().filter(|m| m.mtype == t).collect()).0;
+    let facts = of(MemoryType::Fact);
+    let mut sessions = of(MemoryType::Session);
     // Parallel worktrees share one store: lead with the newest summary from the
     // branch being worked on, whatever the others saved since.
     if let Some(b) = branch {
@@ -82,8 +68,6 @@ pub fn assemble(
             sessions[..=i].rotate_right(1);
         }
     }
-    let mut seen_facts = std::collections::HashSet::new();
-    facts.retain(|f| seen_facts.insert(f.title.clone()));
 
     let mut out = String::with_capacity(budget.min(16_384));
     out.push_str(&header(project_name));

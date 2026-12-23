@@ -67,7 +67,7 @@ pub enum SaveOutcome {
     Saved {
         id: String,
         path: PathBuf,
-        /// Older entries in the same slot (see `Memory::slot`). Recall shows only the
+        /// Older entries in the same slot (see `Memory::same_slot`). Recall shows only the
         /// newest entry per title, so these are now hidden from recall — the
         /// caller surfaces them so the agent can delete obsolete ones.
         superseded: Vec<String>,
@@ -107,12 +107,12 @@ pub fn save(mem: &mut Memory, slug: &str) -> Result<SaveOutcome> {
         if existing.mtype != mem.mtype {
             continue;
         }
-        let same_slot = existing.slot() == mem.slot();
+        let same_slot = existing.same_slot(mem);
         // Facts repeat under a reworded title; two questions may share an
         // answer, and two branches a summary.
         let retry = match mem.mtype {
             MemoryType::Fact => true,
-            MemoryType::Session => existing.branch == mem.branch,
+            MemoryType::Session => existing.branch_fits(mem),
             MemoryType::Card => same_slot,
         };
         if retry && existing.body == mem.body {

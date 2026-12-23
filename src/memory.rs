@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use jiff::Timestamp;
@@ -55,15 +56,19 @@ pub struct Memory {
 }
 
 impl Memory {
-    /// What makes a later entry a new version of this one: type and title, and
-    /// for a session also its branch — parallel worktrees may well use the same
-    /// title for different work.
-    pub fn slot(&self) -> (MemoryType, &str, Option<&str>) {
-        let branch = match self.mtype {
-            MemoryType::Session => self.branch.as_deref(),
-            _ => None,
-        };
-        (self.mtype, &self.title, branch)
+    /// Whether a later one of the two is a new version of the other: same type
+    /// and title and, for sessions, not from two different branches — parallel
+    /// worktrees may well use the same title for different work. A session
+    /// without a recorded branch matches any.
+    pub fn same_slot(&self, other: &Memory) -> bool {
+        self.mtype == other.mtype && self.title == other.title && self.branch_fits(other)
+    }
+
+    pub fn branch_fits(&self, other: &Memory) -> bool {
+        self.mtype != MemoryType::Session
+            || self.branch.is_none()
+            || other.branch.is_none()
+            || self.branch == other.branch
     }
 
     /// Local date (YYYY-MM-DD) for display.
@@ -289,6 +294,29 @@ pub fn truncate_chars(s: &str, max_chars: usize) -> &str {
         Some((idx, _)) => &s[..idx],
         None => s,
     }
+}
+
+/// Newest first, split into the entries that count and `(old, newer)` pairs of
+/// the ones they supersede.
+pub fn split_superseded(mut mems: Vec<&Memory>) -> (Vec<&Memory>, Vec<(&Memory, &Memory)>) {
+    // Tiebreak equal timestamps by id (descending) so ordering — and therefore
+    // newest-wins — is deterministic even for legacy second-precision files
+    // saved within the same second.
+    mems.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| b.id.cmp(&a.id)));
+    let mut by_title: HashMap<&str, Vec<&Memory>> = HashMap::new();
+    let mut current = Vec::with_capacity(mems.len());
+    let mut superseded = Vec::new();
+    for m in mems {
+        let newer = by_title.entry(&m.title).or_default();
+        match newer.iter().find(|n| n.same_slot(m)) {
+            Some(n) => superseded.push((m, *n)),
+            None => {
+                newer.push(m);
+                current.push(m);
+            }
+        }
+    }
+    (current, superseded)
 }
 
 #[cfg(test)]

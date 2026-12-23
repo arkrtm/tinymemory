@@ -2324,6 +2324,32 @@ fn a_submodule_save_belongs_to_the_superproject_branch() {
     assert!(out.contains("branch: feat-x"), "{out}");
 }
 
+/// Summaries from before branches were recorded are still updated in place.
+#[test]
+fn a_summary_without_a_branch_is_superseded_by_title() {
+    let home = tmpdir("legacy-home");
+    let repo = tmpdir("legacy-repo");
+    git_in(&repo, &["init", "-q", "-b", "main"]);
+    git_in(&repo, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    let save = |body: &str| {
+        let args = ["save", "--title", "auth move", "-m", body];
+        run_in(&home, &repo, &args, None).stdout
+    };
+    let id = extract_id(&save("old state"));
+    let path = find_file(&home.join("memories"), &format!("{id}.md"));
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("branch: main\n"));
+    fs::write(&path, text.replace("branch: main\n", "")).unwrap();
+
+    assert!(save("old state").starts_with("Duplicate"));
+    let out = save("new state");
+    assert!(out.contains(&format!("Supersedes {id}")), "{out}");
+    let out = run_in(&home, &repo, &["recall"], None).stdout;
+    assert!(out.contains("new state") && !out.contains("old state"));
+    let out = run_in(&home, &repo, &["dream"], None).stdout;
+    assert!(out.contains(&id), "{out}");
+}
+
 /// The worktree may be gone by the time its session is summarized.
 #[cfg(unix)]
 #[test]

@@ -1,8 +1,6 @@
-use std::collections::HashMap;
-
 use jiff::Timestamp;
 
-use crate::memory::{Memory, MemoryType};
+use crate::memory::{split_superseded, Memory, MemoryType};
 use crate::recall;
 
 /// Facts older than this (and not superseded) are flagged for verification.
@@ -28,49 +26,30 @@ impl Debt {
 }
 
 pub fn debt(mems: &[Memory]) -> Debt {
-    let mut groups: HashMap<(MemoryType, &str, Option<&str>), usize> = HashMap::new();
-    let mut sessions = 0usize;
-    for m in mems.iter().filter(|m| m.mtype != MemoryType::Card) {
-        *groups.entry(m.slot()).or_insert(0) += 1;
-        if m.mtype == MemoryType::Session {
-            sessions += 1;
-        }
-    }
+    let sessions = mems
+        .iter()
+        .filter(|m| m.mtype == MemoryType::Session)
+        .count();
     Debt {
-        superseded: groups.values().map(|n| n - 1).sum(),
+        superseded: split_superseded(knowledge(mems)).1.len(),
         beyond_index: sessions.saturating_sub(recall::DEFAULT_SESSIONS + recall::OLDER_INDEX_MAX),
     }
+}
+
+/// Everything but cards, which only the review flow looks at.
+fn knowledge(mems: &[Memory]) -> Vec<&Memory> {
+    mems.iter()
+        .filter(|m| m.mtype != MemoryType::Card)
+        .collect()
 }
 
 /// The mechanical dream report: the agent reads this and does the semantic
 /// work (merge/update/delete/archive) — the binary only finds the candidates.
 pub fn report(project_name: &str, mems: &[Memory], now: Timestamp) -> String {
-    let newest_first =
-        |a: &&Memory, b: &&Memory| b.created.cmp(&a.created).then_with(|| b.id.cmp(&a.id));
-
-    // Group by slot; newest entry per group survives recall.
-    let mut groups: HashMap<(MemoryType, &str, Option<&str>), Vec<&Memory>> = HashMap::new();
-    for m in mems.iter().filter(|m| m.mtype != MemoryType::Card) {
-        groups.entry(m.slot()).or_default().push(m);
-    }
-    let mut superseded: Vec<(&Memory, &Memory)> = Vec::new(); // (old, newest)
-    for group in groups.values_mut() {
-        group.sort_by(newest_first);
-        for old in &group[1..] {
-            superseded.push((old, group[0]));
-        }
-    }
-    superseded.sort_by(|a, b| newest_first(&a.0, &b.0));
-
-    let mut sessions: Vec<&Memory> = mems
+    let (current, superseded) = split_superseded(knowledge(mems));
+    let beyond_index: Vec<&&Memory> = current
         .iter()
         .filter(|m| m.mtype == MemoryType::Session)
-        .collect();
-    sessions.sort_by(newest_first);
-    let mut seen = std::collections::HashSet::new();
-    sessions.retain(|s| seen.insert(s.slot()));
-    let beyond_index: Vec<&&Memory> = sessions
-        .iter()
         .skip(recall::DEFAULT_SESSIONS + recall::OLDER_INDEX_MAX)
         .collect();
 
