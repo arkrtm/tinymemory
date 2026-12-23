@@ -63,6 +63,7 @@ Claude Code はプラグインとして入れることもできます:
 |---|---|
 | `/remember`(Codex: `$remember`) | エージェントが構造化されたセッション要約を書き、`tinymemory save` で保存。 |
 | `/clear` | コンテキストがリセットされ、SessionStartフックが新セッションに記憶を自動注入。Claude Codeでは `tinymemory: loaded …` の確認行が表示される。 |
+| `tinymemory next "…"` の後の `/clear` | 新しいセッションの先頭に「次にすること」が出ます。「続けて」と言えば始まります。 |
 | `/recall`(Codex: `$recall`) | セッション途中での手動recall。 |
 | `/dream`(Codex: `$dream`) | 溜まった記憶をエージェントが整理: 重複factの統合、古い決定の更新、superseded削除、古いセッションのアーカイブ。 |
 
@@ -75,7 +76,9 @@ remember → clear → recall のループは実質2操作(`/remember` と `/cle
 ### CLI
 
 ```
-tinymemory save     [--title T] [--type session|fact] [--tags a,b] [--global] [--project P]   # 本文はstdin
+tinymemory save     [--title T] [--type session|fact|card] [--tags a,b] [--global] [--project P]   # 本文はstdin
+tinymemory next     <text>             # /clear の後のセッションに渡す次の一手(worktreeごと)
+tinymemory cards    [pass|fail <id>]   # 今日の復習カード / 答えを記録
 tinymemory recall   [--budget 6000] [--sessions 3]
 tinymemory search   <query> [--limit 10] [--json]     # 部分一致、日本語OK
 tinymemory list / show <id> / delete <id> / archive <id>
@@ -93,10 +96,14 @@ tinymemory init [claude|codex|all] / doctor
 └── _global/                          # ユーザー全体のfactと好み
 ```
 
-各記憶はfrontmatter付きMarkdown(`id`, `type: session|fact`, `title`, `tags`, `created`, `source`、加えてCLIが開示した場合のみ来歴ポインタ `session` / `transcript`)。種類は2つだけ:
+各記憶はfrontmatter付きMarkdown(`id`, `type: session|fact`, `title`, `tags`, `created`, `source`、加えてCLIが開示した場合のみ来歴ポインタ `session` / `transcript`)。種類は3つ:
 
 - **session** — 何をしたか、決定事項、現在の状態、次のステップ(`/remember` 時にエージェントが記述)
 - **fact** — 永続的な知識: ビルドコマンド、不変条件、好み(ユーザー全体なら `--global`)
+
+- **card** — 間違えた質問とその答え。`tinymemory cards` が1・3・7・21・60日後に出し直し、覚えたらアーカイブします。recallには混ざらず、セッション開始時に件数だけ出ます。
+
+作業ブランチでは、そのブランチの最新の要約がrecallの先頭に来ます(並行worktreeの記憶に埋もれません)。
 
 **決定の更新:** 同じタイトルでfactを保存し直すと、recallにはタイトルごとに最新の1件だけが表示されます。`save` は `Supersedes <id>` と出力するので、エージェントは不要になった古いエントリを `tinymemory delete` できます。全項目が日付付き・新しい順なので、新しい決定は常に古い決定より上に表示されます。
 

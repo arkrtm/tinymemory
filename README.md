@@ -63,6 +63,7 @@ Claude Code users can install the skills/hooks as a plugin instead:
 |---|---|
 | `/remember` (Codex: `$remember`) | The agent writes a structured session summary and saves it with `tinymemory save`. |
 | `/clear` | Context resets — the SessionStart hook auto-injects your memories into the fresh session and (Claude Code) shows a `tinymemory: loaded …` confirmation. |
+| `/clear` after `tinymemory next "…"` | The new session opens with that next step on top. Say "continue". |
 | `/recall` (Codex: `$recall`) | Manual recall mid-session. |
 | `/dream` (Codex: `$dream`) | The agent consolidates accumulated memory: merges overlapping facts, updates outdated decisions, prunes superseded entries, archives old sessions. |
 
@@ -75,7 +76,9 @@ The remember → clear → recall loop is two keystrokes: `/remember`, then `/cl
 ### CLI
 
 ```
-tinymemory save     [--title T] [--type session|fact] [--tags a,b] [--global] [--project P]   # body via stdin
+tinymemory save     [--title T] [--type session|fact|card] [--tags a,b] [--global] [--project P]   # body via stdin
+tinymemory next     <text>             # next step for the session after /clear, per worktree
+tinymemory cards    [pass|fail <id>]   # review cards due today / record an answer
 tinymemory recall   [--budget 6000] [--sessions 3]
 tinymemory search   <query> [--limit 10] [--json]     # substring match, Japanese OK
 tinymemory list / show <id> / delete <id> / archive <id>
@@ -93,10 +96,14 @@ tinymemory init [claude|codex|all] / doctor
 └── _global/                          # user-wide facts & preferences
 ```
 
-Each memory is Markdown with frontmatter (`id`, `type: session|fact`, `title`, `tags`, `created`, `source`, plus opaque provenance pointers `session` / `transcript` when the CLI reveals them). Two kinds only:
+Each memory is Markdown with frontmatter (`id`, `type: session|fact`, `title`, `tags`, `created`, `source`, plus opaque provenance pointers `session` / `transcript` when the CLI reveals them). Three kinds:
 
 - **session** — what happened, decisions, current state, next steps (written by the agent at `/remember`)
 - **fact** — durable knowledge: build commands, invariants, preferences (`--global` for user-wide)
+
+- **card** — a question you got wrong and its answer. `tinymemory cards` asks again after 1, 3, 7, 21 and 60 days, then archives it. Cards never enter the recall block; a session start only mentions how many are due.
+
+On a feature branch, recall leads with that branch's newest summary, so parallel worktrees don't bury each other.
 
 **Updating a decision:** re-save a fact with the same title — recall shows only the newest entry per title, and `save` prints `Supersedes <id>` so the agent can `tinymemory delete` the obsolete one. Everything is dated and ordered newest-first, so newer decisions always appear above older ones.
 

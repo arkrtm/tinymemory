@@ -2012,3 +2012,153 @@ fn userprofile_is_the_home_fallback() {
     assert!(save.status.success());
     assert!(profile.join(".tinymemory/memories/t").is_dir());
 }
+
+fn git_in(dir: &Path, args: &[&str]) {
+    let ok = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(ok.success(), "git {args:?}");
+}
+
+fn hook(home: &Path, cwd: &Path, source: &str) -> String {
+    let input = serde_json::json!({ "cwd": cwd, "source": source }).to_string();
+    run_in(home, cwd, &["hook", "session-start"], Some(&input)).stdout
+}
+
+/// The next step opens the session after `/clear` in the same worktree, once.
+#[test]
+fn next_step_is_per_worktree_and_used_up_by_clear() {
+    let home = tmpdir("next-home");
+    let repo = tmpdir("next-repo");
+    git_in(&repo, &["init", "-q", "-b", "main"]);
+    git_in(&repo, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    let wt = tmpdir("next-wt").join("w");
+    git_in(
+        &repo,
+        &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()],
+    );
+    run_in(&home, &repo, &["save", "-m", "did A"], None);
+    let out = run_in(&home, &repo, &["next", "write the B test"], None);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+
+    assert!(!hook(&home, &wt, "clear").contains("write the B test"));
+    // Another session starting here sees it without using it up.
+    assert!(hook(&home, &repo, "startup").contains("write the B test"));
+    assert!(hook(&home, &repo, "clear").contains("write the B test"));
+    assert!(!hook(&home, &repo, "clear").contains("write the B test"));
+
+    // A newer summary replaces it.
+    run_in(&home, &repo, &["next", "old step"], None);
+    run_in(&home, &repo, &["save", "-m", "did B"], None);
+    assert!(!hook(&home, &repo, "clear").contains("old step"));
+    assert_ne!(run_in(&home, &repo, &["next", " "], None).code, 0);
+}
+
+#[test]
+fn recall_leads_with_the_current_branch() {
+    let home = tmpdir("branch-home");
+    let repo = tmpdir("branch-repo");
+    git_in(&repo, &["init", "-q", "-b", "main"]);
+    git_in(&repo, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    git_in(&repo, &["switch", "-q", "-c", "feat-a"]);
+    run_in(
+        &home,
+        &repo,
+        &["save", "--title", "work on A", "-m", "a"],
+        None,
+    );
+    git_in(&repo, &["switch", "-q", "-c", "feat-b"]);
+    run_in(
+        &home,
+        &repo,
+        &["save", "--title", "work on B", "-m", "b"],
+        None,
+    );
+    let pos = |text: &str, s: &str| text.find(s).unwrap_or_else(|| panic!("{s} in {text}"));
+
+    let on_b = run_in(&home, &repo, &["recall"], None).stdout;
+    assert!(pos(&on_b, "work on B") < pos(&on_b, "work on A"));
+    git_in(&repo, &["switch", "-q", "feat-a"]);
+    let on_a = run_in(&home, &repo, &["recall"], None).stdout;
+    assert!(pos(&on_a, "work on A") < pos(&on_a, "work on B"));
+    assert!(on_a.contains("branch: feat-a"));
+}
+
+/// Cards come back when due, never as knowledge, and retire once learned.
+#[test]
+fn cards_are_scheduled_asked_and_retired() {
+    let home = tmpdir("cards-home");
+    let cwd = tmpdir("cards-cwd");
+    run_in(&home, &cwd, &["save", "-m", "a session"], None);
+    let saved = run_in(
+        &home,
+        &cwd,
+        &[
+            "save",
+            "--type",
+            "card",
+            "--title",
+            "Why a lock?",
+            "-m",
+            "Two writers.",
+        ],
+        None,
+    );
+    let id = saved.stdout.split_whitespace().nth(1).unwrap().to_string();
+    assert!(run_in(&home, &cwd, &["cards"], None)
+        .stdout
+        .contains("No cards due"));
+
+    let path = find_file(&home.join("memories"), &format!("{id}.md"));
+    let make_due = || {
+        let text = fs::read_to_string(&path).unwrap();
+        let text: String = text
+            .lines()
+            .map(|l| {
+                if l.starts_with("due:") {
+                    "due: 2020-01-01"
+                } else {
+                    l
+                }
+            })
+            .map(|l| format!("{l}\n"))
+            .collect();
+        fs::write(&path, text).unwrap();
+    };
+    make_due();
+    // Asked from any project.
+    let elsewhere = tmpdir("cards-other");
+    let due = run_in(&home, &elsewhere, &["cards"], None).stdout;
+    assert!(due.contains("Why a lock?") && due.contains("Two writers."));
+    let ctx = hook(&home, &cwd, "startup");
+    assert!(ctx.contains("Review cards due: 1") && !ctx.contains("Why a lock?"));
+
+    assert_eq!(run_in(&home, &cwd, &["cards", "pass", &id], None).code, 0);
+    assert!(run_in(&home, &cwd, &["cards"], None)
+        .stdout
+        .contains("No cards due"));
+    assert!(fs::read_to_string(&path).unwrap().contains("step: 1"));
+    run_in(&home, &cwd, &["cards", "fail", &id], None);
+    assert!(fs::read_to_string(&path).unwrap().contains("step: 0"));
+    for _ in 0..5 {
+        run_in(&home, &cwd, &["cards", "pass", &id], None);
+    }
+    assert!(!path.exists(), "a learned card is archived");
+    assert_ne!(run_in(&home, &cwd, &["cards", "nope"], None).code, 0);
+}
+
+fn find_file(dir: &Path, name: &str) -> PathBuf {
+    for e in fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() && p.join(name).is_file() {
+            return p.join(name);
+        }
+    }
+    panic!("{name} not found")
+}

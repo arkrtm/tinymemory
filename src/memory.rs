@@ -6,6 +6,8 @@ use jiff::Timestamp;
 pub enum MemoryType {
     Session,
     Fact,
+    /// A question for the user to answer (title) and its answer (body).
+    Card,
 }
 
 impl MemoryType {
@@ -13,6 +15,7 @@ impl MemoryType {
         match self {
             MemoryType::Session => "session",
             MemoryType::Fact => "fact",
+            MemoryType::Card => "card",
         }
     }
 
@@ -20,6 +23,7 @@ impl MemoryType {
         match s.trim() {
             "session" => Some(MemoryType::Session),
             "fact" => Some(MemoryType::Fact),
+            "card" => Some(MemoryType::Card),
             _ => None,
         }
     }
@@ -41,6 +45,11 @@ pub struct Memory {
     /// reveals them; never interpreted — the binary does not read transcripts.
     pub session: Option<String>,
     pub transcript: Option<String>,
+    /// Git branch the session was on, so recall can put the current branch first.
+    pub branch: Option<String>,
+    /// Cards only: next review date and passes in a row.
+    pub due: Option<jiff::civil::Date>,
+    pub step: usize,
     pub body: String,
     pub path: Option<PathBuf>,
 }
@@ -76,6 +85,12 @@ impl Memory {
         }
         if let Some(t) = &self.transcript {
             out.push_str(&format!("transcript: {}\n", yaml_scalar(t)));
+        }
+        if let Some(b) = &self.branch {
+            out.push_str(&format!("branch: {}\n", yaml_scalar(b)));
+        }
+        if let Some(d) = self.due {
+            out.push_str(&format!("due: {d}\nstep: {}\n", self.step));
         }
         out.push_str("---\n\n");
         out.push_str(&self.body);
@@ -135,6 +150,9 @@ impl Memory {
             source: None,
             session: None,
             transcript: None,
+            branch: None,
+            due: None,
+            step: 0,
             body: body.to_string(),
             path: None,
         };
@@ -184,6 +202,14 @@ impl Memory {
                         mem.transcript = Some(v);
                     }
                 }
+                "branch" => {
+                    let v = unquote(value);
+                    if !v.is_empty() {
+                        mem.branch = Some(v);
+                    }
+                }
+                "due" => mem.due = unquote(value).parse().ok(),
+                "step" => mem.step = value.parse().unwrap_or(0),
                 _ => {} // unknown keys: forward compatibility
             }
         }
@@ -279,6 +305,9 @@ mod tests {
             source: Some("claude-code".into()),
             session: Some("17f4997a-b401-4b99-831c-df4ceb778377".into()),
             transcript: Some("/Users/u/.claude/projects/-Users-u-app/17f4997a.jsonl".into()),
+            branch: Some("feat/x".into()),
+            due: None,
+            step: 0,
             body: "JWTからセッションcookieに移行。\n\n次: テスト追加\n".into(),
             path: None,
         }
@@ -290,6 +319,7 @@ mod tests {
         let back = roundtrip(&mem);
         assert_eq!(back.id, mem.id);
         assert_eq!(back.mtype, mem.mtype);
+        assert_eq!(back.branch, mem.branch);
         assert_eq!(back.title, mem.title);
         assert_eq!(back.project, mem.project);
         assert_eq!(back.tags, mem.tags);

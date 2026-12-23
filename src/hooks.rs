@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer};
 
-use crate::{dream, project, recall, session, store};
+use crate::{cards, dream, memory, next, project, recall, session, store};
 
 /// Lenient superset of the SessionStart hook stdin JSON of both CLIs.
 /// Claude Code and Codex send the same core fields; everything is optional so
@@ -101,8 +101,13 @@ fn read_stdin_input() -> HookStdin {
 /// hook must never inject noise — a malformed payload must NOT fall back to
 /// the process cwd, which could inject the wrong project's memories.
 pub fn session_start() {
-    let (cwd, format, provenance) = match read_stdin_input() {
-        HookStdin::Tty => (std::env::current_dir().ok(), OutputFormat::Plain, None),
+    let (cwd, format, provenance, cleared) = match read_stdin_input() {
+        HookStdin::Tty => (
+            std::env::current_dir().ok(),
+            OutputFormat::Plain,
+            None,
+            false,
+        ),
         HookStdin::Invalid => return,
         HookStdin::Parsed(input) => {
             let format = detect_format(&input);
@@ -114,6 +119,7 @@ pub fn session_start() {
                 input.cwd.map(PathBuf::from).filter(|p| p.is_dir()),
                 format,
                 provenance,
+                input.source.as_deref() == Some("clear"),
             )
         }
     };
@@ -143,7 +149,23 @@ pub fn session_start() {
         &mems,
         recall::DEFAULT_BUDGET,
         recall::DEFAULT_SESSIONS,
+        project::branch(&cwd).as_deref(),
     ) {
+        // `/clear` is the hand-over itself, so it uses the step up; another
+        // session starting in the same checkout only gets to see it.
+        let next = next::take(&cwd, cleared);
+        if let Some(step) = &next {
+            recall.text.push_str(&format!(
+                "\n## Next step (left by the previous session)\n{step}\n\n\
+                 Agent: when the user says to continue, or gives no other task, start with this. Skip it if it is already done.\n"
+            ));
+        }
+        let due_cards = cards::due().map_or(0, |c| c.len());
+        if due_cards > 0 {
+            recall.text.push_str(&format!(
+                "\nReview cards due: {due_cards} (`tinymemory cards`). Mention it at a natural break; do not start them unasked.\n"
+            ));
+        }
         // Auto-dream trigger: when consolidation debt has accumulated, the
         // injected block ends with a directive the agent acts on at the start
         // of this fresh session — the analogue of Claude Code's between-session
@@ -162,7 +184,7 @@ pub fn session_start() {
         match format {
             OutputFormat::ClaudeJson => {
                 let payload = serde_json::json!({
-                    "systemMessage": load_message(&proj.name, &recall, debt.is_due()),
+                    "systemMessage": load_message(&proj.name, &recall, debt.is_due(), next.as_deref(), due_cards),
                     "hookSpecificOutput": {
                         "hookEventName": "SessionStart",
                         "additionalContext": recall.text,
@@ -177,7 +199,13 @@ pub fn session_start() {
 
 /// The one-line load confirmation Claude Code shows the user, e.g.
 /// "tinymemory: loaded 2 facts + 1 session (project: tinymemory)".
-fn load_message(project_name: &str, recall: &recall::Recall, dream_due: bool) -> String {
+fn load_message(
+    project_name: &str,
+    recall: &recall::Recall,
+    dream_due: bool,
+    next: Option<&str>,
+    due_cards: usize,
+) -> String {
     let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
     let mut parts = Vec::new();
     if recall.facts > 0 {
@@ -192,6 +220,16 @@ fn load_message(project_name: &str, recall: &recall::Recall, dream_due: bool) ->
     );
     if dream_due {
         msg.push_str(" · consolidation due");
+    }
+    if due_cards > 0 {
+        msg.push_str(&format!(" · {} due", plural(due_cards, "review card")));
+    }
+    if let Some(step) = next {
+        let line = step.lines().next().unwrap_or_default();
+        msg.push_str(&format!(
+            "\nnext: {} — say \"continue\"",
+            memory::truncate_chars(line, 100)
+        ));
     }
     msg
 }

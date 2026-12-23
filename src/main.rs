@@ -1,7 +1,9 @@
+mod cards;
 mod dream;
 mod hooks;
 mod install;
 mod memory;
+mod next;
 mod project;
 mod recall;
 mod search;
@@ -24,11 +26,15 @@ USAGE:
 COMMANDS:
     save      Save a memory (body from stdin or --message)
                 --title <T>       one-line title (default: first line of body)
-                --type <T>        session | fact          [default: session]
+                --type <T>        session | fact | card   [default: session]
                 --tags <a,b>      comma-separated tags
                 --project <P>     override project identity
                 --global          save to the user-wide global store
                 --message <M>     body as an argument instead of stdin
+    next      Leave the next step for the session after /clear (in this worktree)
+                <text...>
+    cards     Print the review cards due today, or record an answer
+                pass <id> | fail <id>
     recall    Print the memory context block for the current project
                 --budget <N>      max size in characters   [default: 6000]
                 --sessions <N>    recent session bodies    [default: 3]
@@ -84,6 +90,8 @@ fn run() -> Result<i32> {
 
     match cmd.as_str() {
         "save" => cmd_save(parser),
+        "next" => cmd_next(parser),
+        "cards" => cmd_cards(parser),
         "recall" => cmd_recall(parser),
         "search" => cmd_search(parser),
         "list" => cmd_list(parser),
@@ -159,7 +167,7 @@ fn cmd_save(mut parser: lexopt::Parser) -> Result<i32> {
             Long("type") => {
                 let v = parser.value()?.string()?;
                 mtype = MemoryType::parse(&v)
-                    .with_context(|| format!("invalid --type '{v}' (session | fact)"))?;
+                    .with_context(|| format!("invalid --type '{v}' (session | fact | card)"))?;
             }
             Long("tags") => {
                 tags = parser
@@ -216,6 +224,7 @@ fn cmd_save(mut parser: lexopt::Parser) -> Result<i32> {
         session::resolve(source.as_deref(), cwd_slug.as_deref())
     };
     let now = jiff::Zoned::now();
+    let cwd = std::env::current_dir().context("cannot determine current directory")?;
     let mut mem = Memory {
         id: String::new(),
         mtype,
@@ -234,9 +243,18 @@ fn cmd_save(mut parser: lexopt::Parser) -> Result<i32> {
         source,
         session: link.session,
         transcript: link.transcript,
+        branch: (mtype == MemoryType::Session && !global && project_opt.is_none())
+            .then(|| project::branch(&cwd))
+            .flatten(),
+        due: None,
+        step: 0,
         body,
         path: None,
     };
+
+    if mtype == MemoryType::Card {
+        cards::schedule(&mut mem);
+    }
 
     match store::save(&mut mem, &proj.slug)? {
         store::SaveOutcome::Saved {
@@ -245,6 +263,10 @@ fn cmd_save(mut parser: lexopt::Parser) -> Result<i32> {
             superseded,
             debt,
         } => {
+            // A newer summary makes an earlier next step obsolete.
+            if mtype == MemoryType::Session {
+                next::clear(&cwd);
+            }
             println!(
                 "Saved {id} ({}, project: {}) → {}",
                 mem.mtype.as_str(),
@@ -271,6 +293,65 @@ fn cmd_save(mut parser: lexopt::Parser) -> Result<i32> {
     Ok(0)
 }
 
+fn cmd_next(mut parser: lexopt::Parser) -> Result<i32> {
+    let mut words: Vec<String> = Vec::new();
+    while let Some(arg) = parser.next()? {
+        match arg {
+            Value(v) => words.push(v.string()?),
+            Short('h') | Long("help") => {
+                print!("{HELP}");
+                return Ok(0);
+            }
+            arg => return Err(arg.unexpected().into()),
+        }
+    }
+    let text = words.join(" ");
+    if text.trim().is_empty() {
+        bail!("next needs the instruction for the next session");
+    }
+    let cwd = std::env::current_dir().context("cannot determine current directory")?;
+    next::set(&cwd, &text)?;
+    println!(
+        "Next step saved — it opens the next session here. Run /clear, then say \"continue\"."
+    );
+    Ok(0)
+}
+
+fn cmd_cards(mut parser: lexopt::Parser) -> Result<i32> {
+    let mut args: Vec<String> = Vec::new();
+    while let Some(arg) = parser.next()? {
+        match arg {
+            Value(v) => args.push(v.string()?),
+            Short('h') | Long("help") => {
+                print!("{HELP}");
+                return Ok(0);
+            }
+            arg => return Err(arg.unexpected().into()),
+        }
+    }
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => {
+            let due = cards::due()?;
+            if due.is_empty() {
+                println!("No cards due.");
+            }
+            for c in &due {
+                let from = c.project.as_deref().unwrap_or("global");
+                println!(
+                    "## {} ({}, project: {from})\n{}\n",
+                    c.title,
+                    c.id,
+                    c.body.trim_end()
+                );
+            }
+        }
+        ["pass", id] => println!("{}", cards::answer(id, true)?),
+        ["fail", id] => println!("{}", cards::answer(id, false)?),
+        _ => bail!("usage: tinymemory cards [pass <id> | fail <id>]"),
+    }
+    Ok(0)
+}
+
 fn cmd_recall(mut parser: lexopt::Parser) -> Result<i32> {
     let mut budget = recall::DEFAULT_BUDGET;
     let mut sessions = recall::DEFAULT_SESSIONS;
@@ -291,7 +372,10 @@ fn cmd_recall(mut parser: lexopt::Parser) -> Result<i32> {
 
     let proj = resolve_project(false, project_opt.as_deref())?;
     let mems = store::load_project_and_global(&proj.slug)?;
-    if let Some(recall) = recall::assemble(&proj.name, &mems, budget, sessions) {
+    let branch = std::env::current_dir()
+        .ok()
+        .and_then(|d| project::branch(&d));
+    if let Some(recall) = recall::assemble(&proj.name, &mems, budget, sessions, branch.as_deref()) {
         print!("{}", recall.text);
     }
     Ok(0)

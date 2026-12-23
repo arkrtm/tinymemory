@@ -8,6 +8,8 @@ const FACT_INDEX_MAX: usize = 15;
 const SESSION_BODY_CAP: usize = 1500;
 pub const OLDER_INDEX_MAX: usize = 10;
 
+const SHARED_BRANCHES: [&str; 4] = ["main", "master", "develop", "trunk"];
+
 /// An assembled recall block plus what went into it, so callers can report
 /// "loaded N facts + M sessions" without re-deriving the dedup.
 pub struct Recall {
@@ -34,8 +36,10 @@ pub fn assemble(
     mems: &[Memory],
     budget: usize,
     max_sessions: usize,
+    branch: Option<&str>,
 ) -> Option<Recall> {
-    if mems.is_empty() {
+    // Cards are asked by the review flow, never injected as knowledge.
+    if mems.iter().all(|m| m.mtype == MemoryType::Card) {
         return None;
     }
 
@@ -61,6 +65,14 @@ pub fn assemble(
     // (the older file stays on disk, still visible to search/list/show).
     let mut seen = std::collections::HashSet::new();
     sessions.retain(|s| seen.insert(s.title.clone()));
+    // Parallel worktrees share one store: lead with the newest summary from the
+    // branch being worked on, whatever the others saved since. Shared branches
+    // are excluded — there the newest summary of any branch matters more.
+    if let Some(b) = branch.filter(|b| !SHARED_BRANCHES.contains(b)) {
+        if let Some(i) = sessions.iter().position(|s| s.branch.as_deref() == Some(b)) {
+            sessions[..=i].rotate_right(1);
+        }
+    }
     let mut seen_facts = std::collections::HashSet::new();
     facts.retain(|f| seen_facts.insert(f.title.clone()));
 
@@ -180,8 +192,13 @@ fn render_session(s: &Memory, body_cap: usize) -> String {
     } else {
         String::new()
     };
+    let branch = s
+        .branch
+        .as_ref()
+        .map(|b| format!(", branch: {b}"))
+        .unwrap_or_default();
     format!(
-        "\n### [{}] {} ({})\n{}{}\n",
+        "\n### [{}] {} ({}{branch})\n{}{}\n",
         s.date(),
         s.title,
         s.id,
@@ -219,6 +236,9 @@ mod tests {
             source: None,
             session: None,
             transcript: None,
+            branch: None,
+            due: None,
+            step: 0,
             body: body.into(),
             path: None,
         }
@@ -226,7 +246,7 @@ mod tests {
 
     #[test]
     fn empty_store_returns_none() {
-        assert!(assemble("p", &[], DEFAULT_BUDGET, DEFAULT_SESSIONS).is_none());
+        assert!(assemble("p", &[], DEFAULT_BUDGET, DEFAULT_SESSIONS, None).is_none());
     }
 
     #[test]
@@ -268,7 +288,9 @@ mod tests {
                 "2026-07-20T00:00:00Z",
             ),
         ];
-        let out = assemble("proj", &mems, DEFAULT_BUDGET, 3).unwrap().text;
+        let out = assemble("proj", &mems, DEFAULT_BUDGET, 3, None)
+            .unwrap()
+            .text;
         let facts_pos = out.find("## Facts").unwrap();
         let recent_pos = out.find("## Recent sessions").unwrap();
         let older_pos = out.find("## Older sessions").unwrap();
@@ -298,7 +320,7 @@ mod tests {
                 "2026-07-01T00:00:00Z",
             ),
         ];
-        let out = assemble("p", &mems, DEFAULT_BUDGET, 3).unwrap().text;
+        let out = assemble("p", &mems, DEFAULT_BUDGET, 3, None).unwrap().text;
         assert!(out.contains("new body"));
         assert!(!out.contains("old body"));
     }
@@ -323,7 +345,7 @@ mod tests {
                 "2026-07-29T00:00:00Z",
             ),
         ];
-        let out = assemble("p", &mems, DEFAULT_BUDGET, 3).unwrap().text;
+        let out = assemble("p", &mems, DEFAULT_BUDGET, 3, None).unwrap().text;
         assert!(out.contains("use pnpm, never npm"));
         assert!(!out.contains("use npm\n") && !out.contains(": use npm"));
         // Different titles keep coexisting.
@@ -343,7 +365,7 @@ mod tests {
                 "2026-01-01T00:00:00Z",
             ),
         ];
-        let out2 = assemble("p", &mems2, DEFAULT_BUDGET, 3).unwrap().text;
+        let out2 = assemble("p", &mems2, DEFAULT_BUDGET, 3, None).unwrap().text;
         assert!(out2.contains("use pnpm") && out2.contains("use vitest"));
     }
 
@@ -388,7 +410,7 @@ mod tests {
                 "2026-01-01T00:00:00Z",
             ),
         ];
-        let r = assemble("p", &mems, DEFAULT_BUDGET, 3).unwrap();
+        let r = assemble("p", &mems, DEFAULT_BUDGET, 3, None).unwrap();
         assert_eq!(r.facts, 1);
         assert_eq!(r.sessions, 2);
     }
@@ -409,7 +431,7 @@ mod tests {
                 )
             })
             .collect();
-        let r = assemble("p", &mems, 4000, 3).unwrap();
+        let r = assemble("p", &mems, 4000, 3, None).unwrap();
         assert!(
             r.facts < 40,
             "overflow must reduce the count, got {}",
@@ -439,7 +461,7 @@ mod tests {
                 )
             })
             .collect();
-        let r = assemble("p", &mems, DEFAULT_BUDGET, 3).unwrap();
+        let r = assemble("p", &mems, DEFAULT_BUDGET, 3, None).unwrap();
         assert_eq!(r.sessions, 3 + OLDER_INDEX_MAX);
         assert!(r.text.contains("…and 7 more"), "{}", r.text);
     }
@@ -458,7 +480,7 @@ mod tests {
                 )
             })
             .collect();
-        let out = assemble("p", &mems, 4000, 3).unwrap().text;
+        let out = assemble("p", &mems, 4000, 3, None).unwrap().text;
         // Header + index allowance: never balloon past budget + slack.
         assert!(
             out.chars().count() < 4000 + 1200,
@@ -477,7 +499,7 @@ mod tests {
             &"x".repeat(50_000),
             "2026-07-29T00:00:00Z",
         )];
-        let out = assemble("p", &mems, 2000, 3).unwrap().text;
+        let out = assemble("p", &mems, 2000, 3, None).unwrap().text;
         assert!(out.contains("### ["));
         assert!(out.contains("…[truncated"));
         assert!(out.chars().count() < 4000);
@@ -496,7 +518,7 @@ mod tests {
                 )
             })
             .collect();
-        let out = assemble("p", &mems, 4000, 3).unwrap().text;
+        let out = assemble("p", &mems, 4000, 3, None).unwrap().text;
         // Newest facts render, some overflow as title lines, the rest are counted.
         assert!(
             out.contains("more facts"),
@@ -533,7 +555,7 @@ mod tests {
                 &format!("2026-07-{:02}T00:00:00Z", 20 + i),
             ));
         }
-        let out = assemble("p", &mems, DEFAULT_BUDGET, DEFAULT_SESSIONS)
+        let out = assemble("p", &mems, DEFAULT_BUDGET, DEFAULT_SESSIONS, None)
             .unwrap()
             .text;
         let len = out.chars().count();
@@ -557,7 +579,7 @@ mod tests {
                 )
             })
             .collect();
-        let out = assemble("p", &mems, 700, 3).unwrap().text;
+        let out = assemble("p", &mems, 700, 3, None).unwrap().text;
         // Sessions whose body was dropped by the tight budget must still show
         // up in the Older index — nothing silently vanishes.
         for i in 0..5 {

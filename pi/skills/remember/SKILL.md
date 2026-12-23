@@ -42,7 +42,13 @@ Keeping facts current — when a fact UPDATES or REVERSES an earlier decision:
 - Save the new fact reusing the EXACT same title as the old one — recall shows only the newest fact per title, so this is how you update a decision. The save output prints `Supersedes <id>` when this happens.
 - Delete entries that are now wrong (not just outdated) so they stop matching searches: `tinymemory delete <id>`.
 
-Step 4 — Confirm to the user, ending with exactly this line:
+Step 4 — If the work goes on and the next action is clear, leave it for the session after /clear (one self-contained sentence or two; skip this step if the command is unknown):
+
+```
+tinymemory next "<what to do next>"
+```
+
+Step 5 — Confirm to the user, ending with exactly this line:
 
 Saved to tinymemory. Run /new when ready — memories load automatically in the next session.
 

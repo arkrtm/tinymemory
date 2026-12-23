@@ -173,6 +173,32 @@ pub fn load_slug(slug: &str) -> Result<Vec<Memory>> {
     Ok(parse_files(paths))
 }
 
+/// Load every memory of every project.
+pub fn load_all() -> Result<Vec<Memory>> {
+    let mut out = Vec::new();
+    if let Ok(entries) = fs::read_dir(memories_dir()?) {
+        for entry in entries.flatten() {
+            if let Some(slug) = entry.file_name().to_str() {
+                out.extend(load_slug(slug)?);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Replace a loaded memory's file with its current state (temp file + rename,
+/// so a reader never sees half a file).
+pub fn rewrite(mem: &Memory) -> Result<()> {
+    let path = mem.path.as_ref().context("memory was not loaded")?;
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    fs::write(&tmp, mem.serialize())
+        .and_then(|()| fs::rename(&tmp, path))
+        .with_context(|| {
+            let _ = fs::remove_file(&tmp);
+            format!("cannot update {}", path.display())
+        })
+}
+
 /// Load memories for a project plus the global store.
 pub fn load_project_and_global(slug: &str) -> Result<Vec<Memory>> {
     let mut mems = load_slug(slug)?;

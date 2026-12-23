@@ -164,6 +164,9 @@ mod tests {
             source: None,
             session: None,
             transcript: None,
+            branch: None,
+            due: None,
+            step: 0,
             body: "body\n".into(),
             path: None,
         }

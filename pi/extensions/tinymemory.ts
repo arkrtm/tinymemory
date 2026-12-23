@@ -38,7 +38,7 @@ export default function tinymemoryExtension(pi: ExtensionAPI) {
 
 		// The hook reads the project from the JSON `cwd`, not the process cwd.
 		const res = spawnSync(BINARY, ["hook", "session-start"], {
-			input: JSON.stringify({ cwd: ctx.cwd }),
+			input: JSON.stringify({ cwd: ctx.cwd, source: event.reason === "new" ? "clear" : "startup" }),
 			env,
 			encoding: "utf8",
 			timeout: 5000,

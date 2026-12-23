@@ -156,6 +156,21 @@ pub fn sanitize(s: &str) -> String {
     }
 }
 
+/// The checkout `cwd` is in (a worktree is its own checkout), else `cwd`.
+pub fn worktree(cwd: &Path) -> std::path::PathBuf {
+    let top = git_toplevel(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    top.canonicalize().unwrap_or(top)
+}
+
+pub fn path_hash(path: &Path) -> String {
+    fnv8(&path.to_string_lossy())
+}
+
+/// The checked-out branch. None outside git and on a detached HEAD.
+pub fn branch(cwd: &Path) -> Option<String> {
+    git(cwd, &["symbolic-ref", "--short", "-q", "HEAD"])
+}
+
 /// FNV-1a 64-bit, folded to 8 hex chars. Deterministic across runs (unlike
 /// RandomState) — used for path-based project identity.
 fn fnv8(s: &str) -> String {
